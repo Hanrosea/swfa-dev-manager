@@ -436,6 +436,7 @@ export default function DevelopmentManager() {
 
   const selected = items.find((item) => item.id === selectedId) ?? null;
   const undatedCount = schedules.filter(entry => entry.undated).length;
+  const firmwareCount = periodRows.reduce((total, { item }) => total + item.firmware.length, 0);
   const completedCount = periodRows.filter(entry => entry.progress === 100).length;
   const activeCount = periodRows.length - completedCount;
   const delayedCount = periodRows.filter(({item, progress}) => {
@@ -940,7 +941,8 @@ export default function DevelopmentManager() {
 
         {activeView === "dashboard" ? <>
           <section className="stat-grid" aria-label="일정 요약">
-            <StatCard label="전체 개발" value={periodRows.length} helper="조회 기간 기준" tone="navy" icon="▦" />
+            <StatCard label="전체 개발 항목" value={periodRows.length} helper="조회 기간 기준" tone="navy" icon="▦" />
+            <StatCard label="전체 개발FW 건수" value={firmwareCount} helper="대상FW 합계" tone="navy" icon="FW" />
             <StatCard label="진행중" value={activeCount} helper="건 수" tone="blue" icon="▶" />
             <StatCard label="완료" value={completedCount} helper="건 수" tone="green" icon="✓" />
             <StatCard label="지연" value={delayedCount} helper="건 수" tone="red" icon="↗" />
