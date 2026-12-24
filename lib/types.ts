@@ -78,6 +78,9 @@ export interface Development {
 export type NotificationAction =
   | "DEVELOPMENT_CREATED"
   | "DEVELOPMENT_UPDATED"
+  | "DEV_PRIORITY_ADDED"
+  | "DEV_PRIORITY_REORDERED"
+  | "DEV_PRIORITY_REMOVED"
   | "QA_PRIORITY_ADDED"
   | "QA_PRIORITY_REORDERED"
   | "QA_PRIORITY_REMOVED";
@@ -88,6 +91,6 @@ export interface AppNotification {
   title: string;
   message: string;
   developmentId?: string;
-  targetView: "dashboard" | "priority";
+  targetView: "dashboard" | "devPriority" | "priority";
   createdAt: string;
 }
