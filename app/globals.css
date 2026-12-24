@@ -92,7 +92,7 @@ button { color: inherit; }
 .primary-button { height: 36px; padding: 0 15px; border: 0; border-radius: 7px; background: #2865d1; color: white; font-size: 12px; font-weight: 700; cursor: pointer; box-shadow: 0 4px 12px rgba(40,101,209,.2); }
 .primary-button:hover { background: #215abd; }.primary-button span { font-size: 17px; margin-right: 3px; }
 
-.stat-grid { display: grid; grid-template-columns: repeat(4, minmax(155px, 1fr)); gap: 12px; margin: 17px 0 14px; }
+.stat-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 17px 0 14px; }
 .stat-card { min-height: 82px; padding: 15px 16px; display: flex; align-items: center; gap: 13px; border: 1px solid #e0e5ec; border-radius: 10px; background: white; box-shadow: 0 2px 7px rgba(27,43,64,.025); }
 .stat-icon { display: grid; place-items: center; width: 39px; height: 39px; border-radius: 9px; font-size: 17px; font-weight: 800; }
 .stat-card.navy .stat-icon { background: #e7edf6; color: #294461; }.stat-card.blue .stat-icon { background: #e7efff; color: #3470d7; }.stat-card.green .stat-icon { background: #e4f5ec; color: #27855a; }.stat-card.orange .stat-icon { background: #fff0df; color: #e78d25; }.stat-card.red .stat-icon { background: #ffeaed; color: #df5362; }
