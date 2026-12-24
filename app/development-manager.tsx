@@ -471,7 +471,23 @@ export default function DevelopmentManager() {
     setExporting(true);
     try {
       const { exportSchedule } = await import("@/lib/export-schedule");
-      await exportSchedule(filtered, calendar.start.slice(0, annual ? 4 : 7));
+      const db = getSupabaseBrowserClient();
+      if (!db) return await exportSchedule(items);
+
+      const projects: Development[] = [];
+      const pageSize = 250;
+      for (;;) {
+        const offset = projects.length;
+        const { data, error } = await db.from("developments")
+          .select("id,development_code,name,effort_md,development_firmware(*)")
+          .is("deleted_at", null)
+          .order("development_code").order("id")
+          .range(offset, offset + pageSize - 1);
+        if (error) throw error;
+        projects.push(...data.map(mapDatabaseRow));
+        if (data.length < pageSize) break;
+      }
+      await exportSchedule(projects);
     } catch {
       showMessage("엑셀 파일을 만들지 못했습니다. 다시 시도해 주세요.");
     } finally {
@@ -991,7 +1007,7 @@ export default function DevelopmentManager() {
                 <button aria-pressed={annual} className={annual ? "active" : ""} onClick={() => setScheduleView("year")}>연간</button>
                 <button aria-pressed={!annual} className={!annual ? "active" : ""} onClick={() => setScheduleView("month")}>월간</button>
               </div>
-              <button type="button" className="schedule-export" disabled={exporting} onClick={downloadSchedule}>
+              <button type="button" className="schedule-export" title="조회 기간과 필터에 관계없이 전체 개발등록건 내보내기" disabled={exporting} onClick={downloadSchedule}>
                 {exporting ? "내보내는 중…" : "엑셀로 내보내기"}
               </button>
             </div>
