@@ -3,7 +3,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { EffortFields, FirmwareDetails, FirmwareEditor, PrioritySummary } from "./firmware-fields";
-import { projectProgress, totalEffort, emptyEffort, emptyFirmware, emptyRequirement, legacyRequirements, withRowStatus, qualityEntries, upgradeDevelopment, type LegacyDevelopment, type PriorityEntry } from "@/lib/firmware";
+import { projectProgress, totalEffort, emptyEffort, emptyFirmware, emptyRequirement, legacyRequirements, withRowStatus, priorityEntries, upgradeDevelopment, type LegacyDevelopment, type PriorityEntry } from "@/lib/firmware";
 import { dashboardCalendar, dashboardEntry, localDate, overlaps, type DashboardView } from "@/lib/dashboard-schedule";
 import { deploymentAfterQuality, firmwareStages, scheduledPeriods } from "@/lib/schedule";
 import { TimelineRow } from "./schedule-timeline";
@@ -26,13 +26,20 @@ import type {
 } from "@/lib/types";
 
 const STORAGE_KEY = "mybi-infra-dev-manager-v1";
+const DEV_STORAGE_KEY = "mybi-infra-dev-priority-v1";
+const DEV = { title: "FW 개발 우선 순위", status: "개발진행", key: DEV_STORAGE_KEY, rpc: "save_dev_fw_priorities" } as const;
 const PRIORITY_STORAGE_KEY = "mybi-infra-qa-priority-v1";
+const QA = { title: "FW 품질 우선 순위", status: "품질진행", key: PRIORITY_STORAGE_KEY, rpc: "save_fw_priorities" } as const;
+type PriorityMode = typeof DEV | typeof QA;
 const ISSUE_STORAGE_KEY = "mybi-infra-issues-v1";
 const NOTIFICATION_STORAGE_KEY = "mybi-infra-notifications-v1";
 const READ_NOTIFICATION_STORAGE_KEY = "mybi-infra-read-notifications-v1";
 const notificationActions: NotificationAction[] = [
   "DEVELOPMENT_CREATED",
   "DEVELOPMENT_UPDATED",
+  "DEV_PRIORITY_ADDED",
+  "DEV_PRIORITY_REORDERED",
+  "DEV_PRIORITY_REMOVED",
   "QA_PRIORITY_ADDED",
   "QA_PRIORITY_REORDERED",
   "QA_PRIORITY_REMOVED",
@@ -59,7 +66,8 @@ function normalizeStatus(value: unknown): DevelopmentStatus {
 
 const menuItems = [
   { id: "dashboard", label: "일정 대시보드", icon: "▦" },
-  { id: "priority", label: "우선 순위", icon: "↕" },
+  { id: "devPriority", label: DEV.title, icon: "⇅" },
+  { id: "priority", label: QA.title, icon: "↕" },
   { id: "issues", label: "이슈사항", icon: "!" },
 ] as const;
 
@@ -112,7 +120,7 @@ function describeDevelopmentChange(before: Development, after: Development) {
 function notificationTarget(action: NotificationAction): AppNotification["targetView"] {
   return action === "DEVELOPMENT_CREATED" || action === "DEVELOPMENT_UPDATED"
     ? "dashboard"
-    : "priority";
+    : action.startsWith("DEV_PRIORITY_") ? "devPriority" : "priority";
 }
 
 function mapActivityNotification(row: Record<string, unknown>): AppNotification | null {
@@ -189,10 +197,10 @@ function mapDatabaseRow(row: Record<string, unknown>): Development {
   };
 }
 
-function databasePriorityIds(rows: Record<string, unknown>[]) {
-  return rows.flatMap(row => (row.development_firmware ?? []) as { id: string; qa_order: number | null }[])
-    .filter((fw): fw is { id: string; qa_order: number } => fw.qa_order !== null)
-    .sort((a, b) => a.qa_order - b.qa_order)
+function databasePriorityIds(rows: Record<string, unknown>[], column: "dev_order" | "qa_order") {
+  return rows.flatMap(row => (row.development_firmware ?? []) as { id: string; dev_order: number | null; qa_order: number | null }[])
+    .flatMap(fw => fw[column] == null ? [] : [{ id: fw.id, rank: fw[column] }])
+    .sort((a, b) => a.rank - b.rank)
     .map(fw => fw.id);
 }
 
@@ -219,8 +227,14 @@ export default function DevelopmentManager() {
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [passwordAccountId, setPasswordAccountId] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<"dashboard" | "priority" | "issues">("dashboard");
-  const [priorityIds, setPriorityIds] = useState<string[]>([]);
+  const [activeView, setActiveView] = useState<"dashboard" | "devPriority" | "priority" | "issues">("dashboard");
+  const [qaIds, setQaIds] = useState<string[]>([]);
+  const [devIds, setDevIds] = useState<string[]>([]);
+  const isDev = activeView === "devPriority";
+  const isPriority = isDev || activeView === "priority";
+  const mode = isDev ? DEV : QA;
+  const priorityIds = isDev ? devIds : qaIds;
+  const setPriorityIds = isDev ? setDevIds : setQaIds;
   const [showPriorityPicker, setShowPriorityPicker] = useState(false);
   const [draggingPriorityId, setDraggingPriorityId] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
@@ -266,7 +280,6 @@ export default function DevelopmentManager() {
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
       const saved = window.localStorage.getItem(STORAGE_KEY);
-      const savedPriorities = window.localStorage.getItem(PRIORITY_STORAGE_KEY);
       const savedIssues = window.localStorage.getItem(ISSUE_STORAGE_KEY);
       let loadedItems = initialDevelopments;
       if (saved) {
@@ -280,17 +293,18 @@ export default function DevelopmentManager() {
           window.localStorage.removeItem(STORAGE_KEY);
         }
       }
-      if (savedPriorities) {
+      for (const board of [DEV, QA]) {
+        const savedPriorities = window.localStorage.getItem(board.key);
+        if (!savedPriorities) continue;
         try {
-          const parsed = JSON.parse(savedPriorities) as string[];
+          const parsed = JSON.parse(savedPriorities);
           if (Array.isArray(parsed)) {
-            const qualityIds = new Set(
-              qualityEntries(loadedItems).map(entry => entry.fw.id),
-            );
-            queueMicrotask(() => setPriorityIds(parsed.filter((id) => qualityIds.has(id))));
+            const allowed = new Set(priorityEntries(loadedItems, board.status).map(entry => entry.fw.id));
+            const setIds = board === DEV ? setDevIds : setQaIds;
+            queueMicrotask(() => setIds(parsed.filter(id => allowed.has(id))));
           }
         } catch {
-          window.localStorage.removeItem(PRIORITY_STORAGE_KEY);
+          window.localStorage.removeItem(board.key);
         }
       }
       if (savedIssues) {
@@ -330,7 +344,8 @@ export default function DevelopmentManager() {
         if (!developmentResult.error) {
           const loadedItems = (developmentResult.data ?? []).map(mapDatabaseRow);
           setItems(loadedItems);
-          setPriorityIds(databasePriorityIds(developmentResult.data ?? []));
+          setQaIds(databasePriorityIds(developmentResult.data ?? [], "qa_order"));
+          setDevIds(databasePriorityIds(developmentResult.data ?? [], "dev_order"));
         }
         if (issueResult.error) setIssueListError("이슈 목록을 불러오지 못했습니다. 새로고침 후 다시 확인해주세요.");
         else setIssues(issueResult.data.map(mapIssue));
@@ -357,9 +372,10 @@ export default function DevelopmentManager() {
 
   useEffect(() => {
     if (!isSupabaseConfigured && localReady) {
-      window.localStorage.setItem(PRIORITY_STORAGE_KEY, JSON.stringify(priorityIds));
+      window.localStorage.setItem(QA.key, JSON.stringify(qaIds));
+      window.localStorage.setItem(DEV.key, JSON.stringify(devIds));
     }
-  }, [priorityIds, localReady]);
+  }, [qaIds, devIds, localReady]);
 
   useEffect(() => {
     if (!isSupabaseConfigured && localReady) {
@@ -554,7 +570,8 @@ export default function DevelopmentManager() {
       }
       const latest = data.map(mapDatabaseRow);
       setItems(latest);
-      setPriorityIds(databasePriorityIds(data));
+      setQaIds(databasePriorityIds(data, "qa_order"));
+      setDevIds(databasePriorityIds(data, "dev_order"));
       const target = latest.find(item => item.id === notification.developmentId);
       if (!target) {
         setSelectedId(null);
@@ -588,11 +605,13 @@ export default function DevelopmentManager() {
   };
 
   const storeProject = (development: Development, previous?: Development) => {
-    const removedIds = new Set(previous?.firmware.map(fw => fw.id));
-    for (const fw of development.firmware) {
-      if (fw.status === "품질진행") removedIds.delete(fw.id);
-    }
-    setPriorityIds(current => current.filter(id => !removedIds.has(id)));
+    const previousIds = new Set(previous?.firmware.map(fw => fw.id));
+    const retain = (status: PriorityMode["status"]) => {
+      const allowed = new Set(development.firmware.filter(fw => fw.status === status).map(fw => fw.id));
+      return (ids: string[]) => ids.filter(id => !previousIds.has(id) || allowed.has(id));
+    };
+    setDevIds(retain(DEV.status));
+    setQaIds(retain(QA.status));
     setItems(current => previous
       ? current.map(item => item.id === development.id ? development : item)
       : [development, ...current.filter(item => item.id !== development.id)]);
@@ -670,11 +689,10 @@ export default function DevelopmentManager() {
   };
 
   const savePriorityOrder = async (ids: string[], successMessage?: string) => {
-    const qualityIds = new Set(qualityEntries(items).map(entry => entry.fw.id));
-    const nextIds = [...new Set(ids)].filter(id => qualityIds.has(id));
+    const nextIds = [...new Set(ids)].filter(id => byFirmwareId.has(id));
     const supabase = getSupabaseBrowserClient();
     if (supabase) {
-      const { error } = await supabase.rpc("save_fw_priorities", { expected_ids: priorityIds, ordered_ids: nextIds });
+      const { error } = await supabase.rpc(mode.rpc, { expected_ids: priorityIds, ordered_ids: nextIds });
       if (error) {
         showMessage(`우선순위 저장 실패: ${error.message}`);
         return false;
@@ -749,12 +767,13 @@ export default function DevelopmentManager() {
 
     setItems((current) => current.filter((item) => item.id !== development.id));
     const removed = new Set(development.firmware.map(fw => fw.id));
-    setPriorityIds(current => current.filter(id => !removed.has(id)));
+    setQaIds(current => current.filter(id => !removed.has(id)));
+    setDevIds(current => current.filter(id => !removed.has(id)));
     setSelectedId(null);
     showMessage("개발 건을 삭제했습니다.");
   };
 
-  const eligible = qualityEntries(items);
+  const eligible = priorityEntries(items, mode.status);
   const byFirmwareId = new Map(eligible.map(entry => [entry.fw.id, entry]));
   const priorityItems = priorityIds.flatMap(id => byFirmwareId.get(id) ?? []);
   const priorityCandidates = eligible.filter(entry => !priorityIds.includes(entry.fw.id));
@@ -773,9 +792,9 @@ export default function DevelopmentManager() {
         const entry = byFirmwareId.get(id);
         if (!entry) continue;
         await createActivityNotification({
-          action: "QA_PRIORITY_ADDED",
-          title: "품질진행 업로드",
-          message: `“${priorityName(id)}” 품질 테스트가 등록되었습니다.`,
+          action: isDev ? "DEV_PRIORITY_ADDED" : "QA_PRIORITY_ADDED",
+          title: mode.status + " 업로드",
+          message: `“${priorityName(id)}” ${isDev ? "개발이" : "품질 테스트가"} 등록되었습니다.`,
           developmentId: entry.project.id,
         });
       }
@@ -793,8 +812,8 @@ export default function DevelopmentManager() {
     const saved = await savePriorityOrder(nextIds, "우선순위 순서를 저장했습니다.");
     if (saved) {
       await createActivityNotification({
-        action: "QA_PRIORITY_REORDERED",
-        title: "품질진행 순서 변경",
+        action: isDev ? "DEV_PRIORITY_REORDERED" : "QA_PRIORITY_REORDERED",
+        title: mode.status + " 순서 변경",
         message: `“${priorityName(firmwareId)}”과 “${priorityName(displacedId)}” 순서가 변경되었습니다.`,
         developmentId: byFirmwareId.get(firmwareId)?.project.id,
       });
@@ -814,8 +833,8 @@ export default function DevelopmentManager() {
     const saved = await savePriorityOrder(nextIds, "우선순위 순서를 저장했습니다.");
     if (saved) {
       await createActivityNotification({
-        action: "QA_PRIORITY_REORDERED",
-        title: "품질진행 순서 변경",
+        action: isDev ? "DEV_PRIORITY_REORDERED" : "QA_PRIORITY_REORDERED",
+        title: mode.status + " 순서 변경",
         message: `“${priorityName(movedId)}”과 “${priorityName(targetId)}” 순서가 변경되었습니다.`,
         developmentId: byFirmwareId.get(movedId)?.project.id,
       });
@@ -829,9 +848,9 @@ export default function DevelopmentManager() {
     );
     if (saved) {
       await createActivityNotification({
-        action: "QA_PRIORITY_REMOVED",
-        title: "품질진행 목록 수정",
-        message: `“${priorityName(firmwareId)}” 품질 테스트가 목록에서 제외되었습니다.`,
+        action: isDev ? "DEV_PRIORITY_REMOVED" : "QA_PRIORITY_REMOVED",
+        title: mode.status + " 목록 수정",
+        message: `“${priorityName(firmwareId)}” ${isDev ? "개발이" : "품질 테스트가"} 목록에서 제외되었습니다.`,
         developmentId: byFirmwareId.get(firmwareId)?.project.id,
       });
     }
@@ -897,7 +916,7 @@ export default function DevelopmentManager() {
         <header className="topbar">
           <div>
             <p className="eyebrow">차량내디바이스팀</p>
-            <h1>{activeView === "priority" ? "우선 순위" : activeView === "issues" ? "이슈사항" : "개발 일정 대시보드"}</h1>
+            <h1>{isPriority ? mode.title : activeView === "issues" ? "이슈사항" : "개발 일정 대시보드"}</h1>
           </div>
           <div className="top-actions">
             {userId && <button type="button" className="password-shortcut compact-password-shortcut" aria-haspopup="dialog"
@@ -931,7 +950,7 @@ export default function DevelopmentManager() {
             </div>
             {activeView === "dashboard" ? (
               <button className="primary-button" onClick={() => { setEditingDevelopment(null); setShowForm(true); }}><span>＋</span> 개발 등록</button>
-            ) : activeView === "priority" ? (
+            ) : isPriority ? (
               <button className="primary-button" onClick={() => setShowPriorityPicker(true)}><span>＋</span> 우선순위 추가</button>
             ) : (
               <button className="primary-button" onClick={() => setShowIssueForm(true)}><span>＋</span> 이슈사항 추가</button>
@@ -1022,8 +1041,8 @@ export default function DevelopmentManager() {
             </div>
           </div>
           </section>
-        </> : activeView === "priority" ? (
-          <PriorityBoard
+        </> : isPriority ? (
+          <PriorityBoard mode={mode}
             items={priorityItems}
             draggingId={draggingPriorityId}
             onAdd={() => setShowPriorityPicker(true)}
@@ -1062,7 +1081,7 @@ export default function DevelopmentManager() {
         />
       )}
       {showPriorityPicker && (
-        <PriorityPicker
+        <PriorityPicker mode={mode}
           items={priorityCandidates}
           onClose={() => setShowPriorityPicker(false)}
           onConfirm={addPriorityItems}
@@ -1125,7 +1144,7 @@ function NotificationPopover({ items, readIds, onOpen, onReadAll, onClose }: {
           ))}
         </div>
       ) : (
-        <div className="notification-empty"><span>✓</span><strong>새 알림이 없습니다.</strong><small>개발업무와 품질진행 변경사항이 여기에 표시됩니다.</small></div>
+        <div className="notification-empty"><span>✓</span><strong>새 알림이 없습니다.</strong><small>개발업무와 FW 우선순위 변경사항이 여기에 표시됩니다.</small></div>
       )}
       {items.length > 0 && (
         <footer><button type="button" onClick={onReadAll} disabled={!unreadCount}>모두 읽음으로 표시</button></footer>
@@ -1134,7 +1153,8 @@ function NotificationPopover({ items, readIds, onOpen, onReadAll, onClose }: {
   );
 }
 
-function PriorityBoard({ items, draggingId, onAdd, onDragStart, onDragEnd, onDrop, onMove, onRemove }: {
+function PriorityBoard({ mode, items, draggingId, onAdd, onDragStart, onDragEnd, onDrop, onMove, onRemove }: {
+  mode: PriorityMode;
   items: PriorityEntry[];
   draggingId: string | null;
   onAdd: () => void;
@@ -1148,8 +1168,8 @@ function PriorityBoard({ items, draggingId, onAdd, onDragStart, onDragEnd, onDro
     <section className="priority-board" aria-labelledby="priority-title">
       <header className="priority-board-head">
         <div>
-          <p>QUALITY TEST PRIORITY</p>
-          <h2 id="priority-title">품질 테스트 우선순위</h2>
+          <p>{mode === DEV ? "FW DEVELOPMENT PRIORITY" : "QUALITY TEST PRIORITY"}</p>
+          <h2 id="priority-title">{mode.title}</h2>
           <small>카드를 마우스로 잡아 위아래로 이동하면 테스트 순서가 저장됩니다.</small>
         </div>
         <span>총 {items.length}건</span>
@@ -1192,8 +1212,8 @@ function PriorityBoard({ items, draggingId, onAdd, onDragStart, onDragEnd, onDro
       ) : (
         <div className="priority-empty">
           <span aria-hidden="true">↕</span>
-          <strong>등록된 품질 테스트 우선순위가 없습니다.</strong>
-          <small>‘우선순위 추가’를 눌러 품질진행 상태의 FW를 선택하세요.</small>
+          <strong>등록된 {mode.title}가 없습니다.</strong>
+          <small>‘우선순위 추가’를 눌러 {mode.status} 상태의 FW를 선택하세요.</small>
           <button className="primary-button" onClick={onAdd}><span>＋</span> 우선순위 추가</button>
         </div>
       )}
@@ -1311,7 +1331,8 @@ function IssueForm({ issue, onClose, onSave }: {
   );
 }
 
-function PriorityPicker({ items, onClose, onConfirm }: {
+function PriorityPicker({ mode, items, onClose, onConfirm }: {
+  mode: PriorityMode;
   items: PriorityEntry[];
   onClose: () => void;
   onConfirm: (ids: string[]) => Promise<void>;
@@ -1332,7 +1353,7 @@ function PriorityPicker({ items, onClose, onConfirm }: {
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <form className="priority-picker fw-picker" onSubmit={submit}>
         <header>
-          <div><span>ADD QA PRIORITY</span><h2>우선순위 추가</h2><p>진행사항이 ‘품질진행’인 FW를 선택하세요.</p></div>
+          <div><span>{mode === DEV ? "ADD DEV PRIORITY" : "ADD QA PRIORITY"}</span><h2>우선순위 추가</h2><p>진행사항이 ‘{mode.status}’인 FW를 선택하세요.</p></div>
           <button type="button" onClick={onClose} aria-label="팝업 닫기">×</button>
         </header>
         <div className="priority-picker-list">
@@ -1346,7 +1367,7 @@ function PriorityPicker({ items, onClose, onConfirm }: {
               </label>
             );
           }) : (
-            <div className="priority-picker-empty"><span>✓</span><strong>추가 가능한 FW가 없습니다.</strong><small>이미 등록된 FW와 품질진행 전후의 FW는 목록에서 제외됩니다.</small></div>
+            <div className="priority-picker-empty"><span>✓</span><strong>추가 가능한 FW가 없습니다.</strong><small>아직 등록하지 않은 {mode.status} 상태의 FW만 표시됩니다.</small></div>
           )}
         </div>
         <footer>

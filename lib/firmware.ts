@@ -57,8 +57,8 @@ export function upgradeDevelopment(item: LegacyDevelopment): Development {
 }
 
 export type PriorityEntry = { project: Development; fw: Firmware };
-export function qualityEntries(items: Development[]): PriorityEntry[] {
-  return items.flatMap(project => project.firmware.filter(fw => fw.status === "품질진행").map(fw => ({ project, fw })));
+export function priorityEntries(items: Development[], status: "개발진행" | "품질진행"): PriorityEntry[] {
+  return items.flatMap(project => project.firmware.filter(fw => fw.status === status).map(fw => ({ project, fw })));
 }
 
 export function projectProgress(item: Pick<Development, "id" | "status" | "phases" | "effort" | "firmware">) {
