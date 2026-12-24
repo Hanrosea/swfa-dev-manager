@@ -1170,7 +1170,7 @@ function PriorityBoard({ mode, items, draggingId, onAdd, onDragStart, onDragEnd,
         <div>
           <p>{mode === DEV ? "FW DEVELOPMENT PRIORITY" : "QUALITY TEST PRIORITY"}</p>
           <h2 id="priority-title">{mode.title}</h2>
-          <small>카드를 마우스로 잡아 위아래로 이동하면 테스트 순서가 저장됩니다.</small>
+          <small>카드를 마우스로 잡아 위아래로 이동하면 {mode === DEV ? "개발" : "테스트"} 순서가 저장됩니다.</small>
         </div>
         <span>총 {items.length}건</span>
       </header>
