@@ -67,7 +67,7 @@ function normalizeStatus(value: unknown): DevelopmentStatus {
 const menuItems = [
   { id: "dashboard", label: "일정 대시보드", icon: "▦" },
   { id: "devPriority", label: DEV.title, icon: "⇅" },
-  { id: "priority", label: QA.title, icon: "↕" },
+  { id: "priority", label: QA.title, icon: "⇅" },
   { id: "issues", label: "이슈사항", icon: "!" },
 ] as const;
 
